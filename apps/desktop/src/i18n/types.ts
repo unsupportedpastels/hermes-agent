@@ -23,6 +23,7 @@ import type { CronControlCopy } from './types_cron_control'
 import type { GatewayGroupOpenCopy, SkillDeepLinkCopy } from './types_deep_links'
 import type { ExternalOpenFailedCopy } from './types_external_open'
 import type { FirstRunCopy } from './types_first_run'
+import type { GatewayAutostartCopy } from './types_gateway_autostart'
 import type { GatewayHostTranslations } from './types_gateway_host'
 import type { InboxCopy } from './types_inbox'
 import type { MemoryLayersTranslations } from './types_memory_layers'
@@ -102,6 +103,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   sharedMetrics: SharedMetricsTranslations
   /** A profile a plugin runs in a sandbox: its planned start, restart and stop. */
   sandbox: SandboxCopy
+  /** This computer's gateway login service: onboarding checkbox + Settings row. */
+  gatewayAutostart: GatewayAutostartCopy
   appTour: AppTourTranslations
   inbox: InboxCopy
   firstRun: FirstRunCopy

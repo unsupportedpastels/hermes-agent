@@ -263,7 +263,9 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'preview.web.remoteLoopback',
     'prompts.vaultUnlockDesc',
     'prompts.vaultSaveDesc'
-  )
+  ),
+  // The login-service line is product-wide: the CLI installer and Hermes-Setup print the same words.
+  'gatewayAutostart.description': 'the shared "keep Hermes running" copy, worded the same in every installer'
 }
 
 describe('redesign terminology', () => {
