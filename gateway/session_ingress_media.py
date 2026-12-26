@@ -138,6 +138,24 @@ async def release_abandoned_capture(scope):
         await asyncio.to_thread(release_unheld_media, authority_persistence(scope.authority), references)
 
 
+def release_refused_capture(authority, request, payload):
+    """Retire refused captures without deleting shared bytes or masking the original refusal.
+    Failed collection is retried by delete/prune."""
+    media = payload.get('attachments_v1', {}).get('media', [])
+    if not media:
+        return
+    drop_capture_lease()  # its own lease must not keep the refused bytes from collection
+    from gateway.session_persistence import authority_persistence
+    from session_retention import collect_retired_media
+    from session_rules.media import admission_media_references
+    try:
+        store = authority_persistence(authority)
+        store.admissions.record_retired_media(admission_media_references({'attachments_v1': {'media': media}}))
+        collect_retired_media(store, store.scope.profile_dir)
+    except Exception:
+        logger.exception(
+            'Releasing refused attachments of request %s failed', request.request_id)
+
 def native_inputs_store():
     """The store's path as the profile names it, unresolved. The one value ``make_user_dir`` gets:
     ``resolve()`` erases a link planted below the Hermes home (``cache/documents`` -> elsewhere),
@@ -234,30 +252,6 @@ def admit_attachments(attachments, *, admitted=None):
             restore_native_media(committed['media'])
         return {'attachments_v1': committed}
     return {'attachments_v1': {'media': capture_native_media(paths), 'media_types': mimes}}
-
-
-async def admit_attachments_off_loop(authority, attachments, *, admitted=None):
-    """``admit_attachments`` in a worker: its copy, hash and fsyncs held up every session the loop serves.
-
-    A caller cancelled meanwhile sees the cancellation at its next await, as when this ran on the loop:
-    the thread cannot be stopped, the paths it publishes must land in the caller's open
-    ``capture_lease``, and input that reached the authority still commits (``tracked_write``)."""
-    import asyncio
-    if attachments is None:
-        return {}
-    from gateway.session_runtime_workers import track_mutation
-    work = track_mutation(authority, asyncio.to_thread(admit_attachments, attachments, admitted=admitted))
-    task, cancelled = asyncio.current_task(), None
-    assert task is not None  # a coroutine always runs in one
-    while not work.done():
-        try:
-            await asyncio.wait({work})
-        except asyncio.CancelledError as exc:
-            cancelled = exc
-            task.uncancel()
-    if cancelled is not None:
-        task.cancel(*cancelled.args)
-    return work.result()
 
 
 def ingress_fingerprint(payload, raw=None):
