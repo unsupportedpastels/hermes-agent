@@ -165,6 +165,11 @@ interface SessionReplay {
   events: GatewayEvent[]
   promise: Promise<boolean>
   resolve: (valid: boolean) => void
+  /**
+   * A same-epoch `snapshot_required` stopped this window but the cursor still gates the frames
+   * parked behind it. Retire it after the flush, if nothing newer moved it on.
+   */
+  retireAfterFlush?: boolean
 }
 
 /**
@@ -1043,7 +1048,7 @@ export class JsonRpcGatewayClient {
       }
 
       try {
-        this.flushReplayHold(sid, generation)
+        this.flushHeldAndRetire(sid, generation, this.replayHold?.get(sid)?.retireAfterFlush === true)
       } catch (error) {
         if (!hasError) {
           firstError = error
@@ -1123,7 +1128,7 @@ export class JsonRpcGatewayClient {
 
       // `open_requests` on the answer are re-delivered by the channel itself.
       let since = lastSeen
-      let result: ReplayFrame
+      let result: ReplayFrame | undefined
 
       for (;;) {
         result = await this.request<ReplayFrame>(
@@ -1140,6 +1145,14 @@ export class JsonRpcGatewayClient {
         if (this.replayGeneration !== replayGeneration || result?.more !== true) { break }
 
         this.applyReplayWindow(sid, result, replayGeneration)
+
+        // A same-epoch `snapshot_required` page kept the cursor for its flush; there is no later
+        // page to read under a window the authority just rejected.
+        if (this.replayHold?.get(sid)?.retireAfterFlush) {
+          result = undefined
+          break
+        }
+
         const reached = this.lastSeenSeq.get(sid) ?? 0
 
         // A backend that cannot move the cursor on has nothing more to give.
@@ -1181,12 +1194,12 @@ export class JsonRpcGatewayClient {
     }
   }
 
-  /** Flush held frames for *sid*, retiring the cursor only if neither seq nor epoch moved. */
-  private finishSessionReplay(sid: string, replayGeneration: number, retireCursor: boolean): void {
-    if (this.replayGeneration !== replayGeneration) {
-      return
-    }
-
+  /**
+   * Flush *sid*'s held frames, then retire its cursor only when `retireCursor` asked and neither
+   * the seq nor the epoch moved while flushing. A parked frame newer than the window just dropped
+   * legitimately moves the cursor on and keeps it.
+   */
+  private flushHeldAndRetire(sid: string, replayGeneration: number, retireCursor: boolean): void {
     const seqBefore = this.lastSeenSeq.get(sid)
     const epochBefore = this.replayEpochBySession.get(sid)
 
@@ -1200,6 +1213,15 @@ export class JsonRpcGatewayClient {
         this.replayEpochBySession.delete(sid)
       }
     }
+  }
+
+  /** Flush held frames for *sid*, retiring the cursor the window asked for if nothing moved it. */
+  private finishSessionReplay(sid: string, replayGeneration: number, retireCursor: boolean): void {
+    if (this.replayGeneration !== replayGeneration) {
+      return
+    }
+
+    this.flushHeldAndRetire(sid, replayGeneration, retireCursor || this.replayHold?.get(sid)?.retireAfterFlush === true)
   }
 
   /** Adopt the replay answer's epoch identity; true when the window must not be dispatched. */
@@ -1221,8 +1243,19 @@ export class JsonRpcGatewayClient {
       // session ever observed on this client.
       // Route the gap by the cursor's owner even if the server now reports a new epoch.
       const ownerEpoch = this.replayEpochBySession.get(sid)
-      this.lastSeenSeq.delete(sid)
-      this.replayEpochBySession.delete(sid)
+      const replay = this.replayHold?.get(sid)
+
+      if (replay && typeof sessionEpoch === 'string' && sessionEpoch && sessionEpoch === ownerEpoch) {
+        // Same numbering: the cursor still describes the events already delivered, and the live
+        // frames parked behind this window overlap it. Retiring it now would let dispatchIfNewer
+        // send those overlaps a second time, so leave it in place and let the hold's flush retire
+        // it (finishSessionReplay) unless a newer parked frame legitimately moved it on.
+        replay.retireAfterFlush = true
+      } else {
+        this.replayEpochBySession.delete(sid)
+        this.lastSeenSeq.delete(sid)
+      }
+
       this.dispatchEvent({
         type: 'session.replay_gap',
         session_id: sid,
